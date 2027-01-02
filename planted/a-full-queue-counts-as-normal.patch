@@ -1,0 +1,24 @@
+Test: folder --lib line
+
+If the first measurement already met a long queue, the client never noticed that the connection was slow.
+
+--- a/client/src/line.rs
++++ b/client/src/line.rs
+@@ -73,7 +73,7 @@
+             ahead: 0,
+             waiting: BTreeSet::new(),
+             next: 0,
+-            fastest: LONGEST_TRIP,
++            fastest: Duration::MAX,
+             measured: None,
+             shortened: Instant::now(),
+             rest: Duration::ZERO,
+@@ -214,7 +214,7 @@
+         let mut queue = self.queue();
+         queue.size = queue.first;
+         queue.piece = PIECE;
+-        queue.fastest = LONGEST_TRIP;
++        queue.fastest = Duration::MAX;
+         queue.measured = None;
+         queue.shortened = Instant::now();
+         queue.rest = Duration::ZERO;

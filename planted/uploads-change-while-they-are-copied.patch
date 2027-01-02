@@ -4,10 +4,10 @@ Parts are accepted while others are copied into the same upload. The end of copy
 
 --- a/core/src/server.rs
 +++ b/core/src/server.rs
-@@ -427,7 +427,6 @@
-             || content.size > MAX_CONTENT
-             || !offset.is_multiple_of(part)
-             || bytes.len() as u64 != expected
+@@ -544,7 +544,6 @@
+             || end > whole
+             // Something in between got lost. The client sends the part again.
+             || from > arrived
 -            || !self.is_open(device, content)
              || self.is_stored(content)
          {

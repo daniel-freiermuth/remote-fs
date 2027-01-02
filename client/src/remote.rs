@@ -1,5 +1,6 @@
 use crate::line::Line;
 use crate::network::Network;
+use holdall_core::parts::part_len;
 use holdall_core::protocol::{
     Content, Envelope, LONGEST_WAIT, NodeId, PROTOCOL, PROTOCOL_HEADER, Part, ReadRequest, Reply, Seq, VersionsRequest,
     WaitRequest,
@@ -288,12 +289,31 @@ impl Remote {
 
     /// Waits for a connection if it was lost just now, and for others unless a
     /// program waits for this part. The part still has to be checked.
-    pub(crate) fn read(&self, request: &ReadRequest, is_awaited: impl Fn() -> bool) -> Result<Part, String> {
+    pub(crate) fn read(&self, mut request: ReadRequest, is_awaited: impl Fn() -> bool) -> Result<Part, String> {
         let _place = self.line.enter(is_awaited);
         let _transfer = self.transfer();
-        let part = self.ask("read", request)?;
-        self.line.succeeded();
-        Ok(part)
+        let len = part_len(request.content.size, request.part) as usize;
+        let (mut proof, mut all) = (Vec::new(), Vec::new());
+        loop {
+            request.from = all.len() as u32;
+            request.len = self.line.piece() as u32;
+            // The beginning never waits: it may be all of a small file.
+            let turn = if all.is_empty() { None } else { self.line.take_turns() };
+            let start = Instant::now();
+            let piece: Part = self.ask("read", &request)?;
+            self.line.succeeded(start.elapsed());
+            drop(turn);
+            if all.is_empty() {
+                proof = piece.proof;
+            }
+            let Some(bytes) = piece.bytes else { return Ok(Part { proof, bytes: None }) };
+            all.extend_from_slice(&bytes);
+            if all.len() >= len || bytes.is_empty() {
+                return Ok(Part { proof, bytes: Some(all) });
+            }
+            // It isn't any of them, or the server would have said so.
+            request.known.clear();
+        }
     }
 
     /// What this file contained so far. Not checked in any way.
@@ -442,9 +462,42 @@ mod tests {
         for line in [&remote.line, &remote.uploads] {
             let before = line.size();
             let _places: Vec<_> = (0..before).map(|_| line.enter(|| false)).collect();
-            line.succeeded();
-            assert_eq!(line.size(), before + 1, "it may have more now");
+            let piece = line.piece();
+            line.succeeded(Duration::ZERO);
+            assert!(line.piece() > piece, "it may have more now");
         }
+    }
+
+    #[test]
+    fn a_part_is_asked_for_until_it_is_complete() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let remote = Remote::new(&format!("http://{}", listener.local_addr().unwrap()), "1:abc").unwrap();
+        // The last one shouldn't be asked for. The second time, the server has nothing.
+        let (answers, asked) = ([&[1; 3][..], &[2; 2], &[3; 9], &[]], std::sync::atomic::AtomicUsize::new(0));
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for bytes in answers {
+                    let (mut client, _) = listener.accept().unwrap();
+                    let _ = client.read(&mut [0; 4096]);
+                    asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let part = Part { proof: vec![[bytes.len() as u8; 32]], bytes: Some(bytes.into()) };
+                    let body = postcard::to_stdvec(&part).unwrap();
+                    let head = format!("HTTP/1.1 200 OK\r\n{PROTOCOL_HEADER}: {PROTOCOL}\r\nconnection: close\r\n");
+                    let _ = client.write_all(format!("{head}content-length: {}\r\n\r\n", body.len()).as_bytes());
+                    let _ = client.write_all(&body);
+                }
+            });
+            let read = |size| {
+                let (node, content) = (holdall_core::protocol::ROOT, Content { hash: [0; 32], size });
+                let request = ReadRequest { node, content, part: 0, from: 0, len: 0, known: Vec::new() };
+                remote.read(request, || true).unwrap()
+            };
+            let part = read(5);
+            assert_eq!((part.bytes.unwrap(), part.proof), (vec![1, 1, 1, 2, 2], vec![[3; 32]]));
+            assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 2);
+            assert_eq!(read(20).bytes.unwrap(), [3; 9], "asks for ever");
+            assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 4);
+        });
     }
 
     const LIMIT: Duration = Duration::from_millis(600);

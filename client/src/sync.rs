@@ -60,6 +60,19 @@ pub(crate) fn next_message(requests: &mut Peekable<IntoIter<Request>>, limit: us
     message
 }
 
+/// Like `next_message`, but also divides a part that is too large.
+pub(crate) fn next_piece(requests: &mut Peekable<IntoIter<Request>>, limit: usize) -> Vec<Request> {
+    match requests.peek_mut() {
+        Some(Request::Part { content, offset, bytes }) if bytes.len() > limit => {
+            let rest = bytes.split_off(limit);
+            let piece = Request::Part { content: *content, offset: *offset, bytes: std::mem::replace(bytes, rest) };
+            *offset += limit as u64;
+            vec![piece]
+        }
+        _ => next_message(requests, limit),
+    }
+}
+
 fn hash_parts(file: &Path, content: Content, parts: Range<u64>) -> io::Result<Vec<Hash>> {
     let file = File::open(file)?;
     let mut bytes = Vec::new();
@@ -348,6 +361,16 @@ mod tests {
         assert_eq!(counts(vec![part(half - 64), part(half - 63)]), [1, 1]);
         assert_eq!(counts(vec![part(half), part(half), part(10)]), [1, 2]);
         assert_eq!(counts(vec![part(1000), part(1000), part(1000), part(1000)]), [4]);
+        // Over slow connections, parts are divided.
+        let content = Content::of(b"");
+        let part = |offset: u64, bytes: &[u8]| Request::Part { content, offset, bytes: bytes.into() };
+        let all = vec![part(5, &[7; 250]), part(0, &[8; 100]), Request::Offer { content }];
+        let mut all = all.into_iter().peekable();
+        let pieces: Vec<_> = (0..4).map(|_| next_piece(&mut all, 100)).collect();
+        let expected = [(5, [7; 100].as_slice()), (105, &[7; 100]), (205, &[7; 50]), (0, &[8; 100])];
+        assert_eq!(pieces, expected.map(|(offset, bytes)| vec![part(offset, bytes)]));
+        assert_eq!(next_piece(&mut all, 100), [Request::Offer { content }]);
+        let part = |size| Request::Part { content, offset: 0, bytes: vec![0; size] };
         // Too large for any message, so it is sent alone.
         assert_eq!(counts(vec![part(2 * MAX_MESSAGE), part(10)]), [1, 1]);
 

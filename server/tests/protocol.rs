@@ -80,7 +80,14 @@ fn every_change_to_the_messages_has_a_new_version() {
     let mut messages = vec![
         postcard::to_stdvec(&envelope),
         postcard::to_stdvec(&Reply::Ok { server: [3; 16], position, responses: responses() }),
-        postcard::to_stdvec(&ReadRequest { node: NODE, content: CONTENT, part: 2, known: vec![[5; 32]] }),
+        postcard::to_stdvec(&ReadRequest {
+            node: NODE,
+            content: CONTENT,
+            part: 2,
+            from: 3,
+            len: 4,
+            known: vec![[5; 32]],
+        }),
         postcard::to_stdvec(&Part { proof: vec![[4; 32]], bytes: Some(vec![1, 2, 3]) }),
         postcard::to_stdvec(&VersionsRequest { node: NODE }),
         postcard::to_stdvec(&vec![CONTENT]),
@@ -91,7 +98,7 @@ fn every_change_to_the_messages_has_a_new_version() {
     let now = (PROTOCOL, blake3::hash(&all).to_hex().to_string());
     assert_eq!(
         (now.0, now.1.as_str()),
-        (8, "5416dd1cd9c827d9f983bd63a181802b4343db991c1c232c4a5c189e473ebca9"),
+        (9, "8c3b14b84a2d0d135ca00aa4e6194b6823b8522c6a0e5a3f914708d97006239a"),
         "the messages have changed: increase PROTOCOL, then put both values here"
     );
 }

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 /// Client and server only talk if this is the same on both sides. Increase it
 /// with every change to the messages; `server/tests/protocol.rs` notices them.
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 /// The HTTP header that carries it, in every request and every answer.
 pub const PROTOCOL_HEADER: &str = "holdall-protocol";
 
@@ -231,6 +231,8 @@ pub enum Request {
     Offer {
         content: Content,
     },
+    /// A part, or a piece of it. Pieces come in order, and a part only counts once
+    /// it is complete.
     Part {
         content: Content,
         offset: u64,
@@ -344,13 +346,16 @@ pub struct ReadRequest {
     pub node: NodeId,
     pub content: Content,
     pub part: u64,
+    /// Only this piece of the part, for slow connections.
+    pub from: u32,
+    pub len: u32,
     /// Hashes of this part in other versions that are here, see [`crate::parts::leaf`].
     pub known: Vec<Hash>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Part {
-    /// See [`crate::parts`].
+    /// Of the whole part, see [`crate::parts`]. Only comes with its beginning.
     pub proof: Vec<Hash>,
     /// `None` if the one who asks knows them already.
     pub bytes: Option<Vec<u8>>,

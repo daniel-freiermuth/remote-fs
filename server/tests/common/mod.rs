@@ -49,7 +49,7 @@ impl Server {
 
     /// Opens a file: reads its first part.
     pub(crate) fn read(&self, device: usize, node: NodeId, content: Content) -> Vec<u8> {
-        let request = ReadRequest { node, content, part: 0, known: Vec::new() };
+        let request = ReadRequest { node, content, part: 0, from: 0, len: u32::MAX, known: Vec::new() };
         self.post("read", device, &postcard::to_stdvec(&request).unwrap())
     }
 

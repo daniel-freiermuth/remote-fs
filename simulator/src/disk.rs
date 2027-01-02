@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 /// Tiny, so that short contents have several.
 pub const PART: u64 = 5;
+/// Bytes at an offset.
+type Written = (u64, Vec<u8>);
 const SERVER: Id = [9; 16];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +49,7 @@ pub struct SimDisk<T: Tables> {
     pub cache: BTreeMap<Content, Vec<u8>>,
     /// What `note_missing` was told.
     pub missing: Vec<(String, Content)>,
-    parts: BTreeMap<(u32, Content), BTreeMap<u64, Vec<u8>>>,
+    parts: BTreeMap<(u32, Content), Vec<Written>>,
     /// The hashes of the parts of what the server has stored.
     known: BTreeMap<Content, Vec<Hash>>,
     /// How many parts were taken over from older versions.
@@ -253,7 +255,7 @@ impl ServerDisk for SimDisk<ServerTables> {
 
     fn put_part(&mut self, device: u32, content: Content, offset: u64, bytes: &[u8]) -> Result<()> {
         self.step()?;
-        self.parts.entry((device, content)).or_default().insert(offset, bytes.to_vec());
+        self.parts.entry((device, content)).or_default().push((offset, bytes.to_vec()));
         Ok(())
     }
 
@@ -272,7 +274,14 @@ impl ServerDisk for SimDisk<ServerTables> {
     fn check_upload(&mut self, device: u32, content: Content) -> Result<Job> {
         self.step()?;
         let parts = self.parts.remove(&(device, content)).unwrap_or_default();
-        Ok(Job::Check { content, bytes: parts.into_values().flatten().collect() })
+        // Later ones replace what is there, as in a file.
+        let mut all = Vec::new();
+        for (offset, bytes) in parts {
+            let end = offset as usize + bytes.len();
+            all.resize(end.max(all.len()), 0);
+            all[end - bytes.len()..end].copy_from_slice(&bytes);
+        }
+        Ok(Job::Check { content, bytes: all })
     }
 }
 
@@ -290,7 +299,7 @@ impl SimDisk<ServerTables> {
                     if known.get(part as usize) == Some(hash)
                         && let Some(bytes) = now.chunks(PART as usize).nth(part as usize)
                     {
-                        self.parts.entry((device, content)).or_default().insert(part * PART, bytes.to_vec());
+                        self.parts.entry((device, content)).or_default().push((part * PART, bytes.to_vec()));
                         copied.push(part);
                     }
                 }

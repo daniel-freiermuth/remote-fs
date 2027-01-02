@@ -3,7 +3,7 @@
 
 use crate::files::Shared;
 use crate::line::MOST;
-use crate::sync::next_message;
+use crate::sync::{next_message, next_piece};
 use holdall_core::parts::PART;
 use holdall_core::protocol::{Content, Request};
 use std::collections::BTreeMap;
@@ -112,7 +112,15 @@ impl Shared {
         let place = self.remote.uploads.enter(|| false);
         let transfer = self.remote.transfer();
         let start = Instant::now();
-        let problem = self.send(message).err();
+        let mut rest = message.into_iter().peekable();
+        let mut problem = None;
+        while rest.peek().is_some() && problem.is_none() {
+            let start = Instant::now();
+            problem = self.send(next_piece(&mut rest, self.remote.uploads.piece())).err();
+            if problem.is_none() {
+                self.remote.uploads.succeeded(start.elapsed());
+            }
+        }
         drop(transfer);
         if problem.is_some() {
             let rest = self.remote.uploads.failed(start);
@@ -120,7 +128,6 @@ impl Shared {
             self.lock().uploads.problem = problem;
             self.remote.rest(&mut self.remote.retry(rest, rest));
         } else {
-            self.remote.uploads.succeeded();
             drop(place);
             self.lock().uploads.problem = None;
         }

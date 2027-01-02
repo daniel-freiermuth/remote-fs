@@ -4,11 +4,11 @@ A client can make the server store a file at an impossible position.
 
 --- a/core/src/server.rs
 +++ b/core/src/server.rs
-@@ -281,7 +281,6 @@
-         let expected = content.size.saturating_sub(offset).min(part);
+@@ -540,7 +540,6 @@
+         let arrived = staged.and_then(|s| s.begun.get(&part)).copied().unwrap_or(0);
          let in_range = offset == 0 || offset < content.size;
          if !in_range
 -            || content.size > MAX_CONTENT
-             || !offset.is_multiple_of(part)
-             || bytes.len() as u64 != expected
-             || self.disk.lists().has_content(content)
+             || end > whole
+             // Something in between got lost. The client sends the part again.
+             || from > arrived

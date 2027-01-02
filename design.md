@@ -416,7 +416,7 @@ HTTP/2 sends everything over one connection, where a lost packet stops all reque
 
 Connections can also break without a sign, e.g. if the router restarts. If one breaks, the client replaces all of them. One in use is replaced if nothing sent arrives for 6 seconds. An unused one is tested after 10 seconds and replaced a few seconds later. The status can say "Connected" that long although the server is gone; "All safe" stays true.
 
-**Large transfers don't hold up the rest.** Whatever is sent at once waits in the slowest router on the way, and everything after it waits behind. So the client keeps that queue short. While parts of files are on their way in any direction, it sends a tiny request every 0.1 s and measures how long the answer takes, compared with the fastest one: above 0.3 s fewer parts go at once, below 0.15 s more, from 1 to 24. The transfers themselves don't tell, because nobody knows how much of a part has arrived, and a lost packet delays it as well.
+**Large transfers don't hold up the rest.** Whatever is sent at once waits in the slowest router on the way, and everything after it waits behind. So the client keeps that queue short. While parts of files are on their way in any direction, it sends a tiny request every 0.1 s and measures how long the answer takes, compared with the fastest one: above 0.3 s fewer parts go at once, below 0.15 s more, from 1 to 24. Below one part, it is divided (see below). The transfers themselves don't tell, because nobody knows how much of a part has arrived, and a lost packet delays it as well.
 
 - **Reading:** a part that a program waits for is asked for at once, also if it was already queued to be read ahead. The others, and files downloaded completely to change them, have to fit into the short queue. One always goes on. The kernel asks for up to 1 MB at once: the first part goes at once, the others and what comes next are queued right away.
 - **Uploading:** parts of files are sent beside lists and changes, each on its own connection. It starts with one part, and sends more only after one has arrived: at 10 KB/s the queue isn't long yet when the first measurement comes back.
@@ -431,7 +431,35 @@ At 1 MB/s and 50 ms, in seconds (typical, longest). `waiting_for_a_busy_line` in
 | A large upload, in rounds | 0.5, 0.6 | 0.4, 0.7 | 0.7, 0.7 |
 | A large upload, beside | 0.4, 0.6 | 0.2, 0.6 | 0.3, 0.8 |
 
-The transfers themselves are at most 4% slower. The smallest unit is one part (256 KB). At 10 KB/s that takes 25 s, so there everything waits that long. Only changes get out beside an upload after 5 s, because they don't wait for the part itself, only for what of it is already in the router; with rounds it was 28 s. This only works within one device: several of them share the server's connection equally.
+The transfers themselves are at most 4% slower. This only works within one device: several of them share the server's connection equally.
+
+**Over slow connections, parts travel in pieces.** At 10 KB/s, one part of 256 KB takes 25 s, and everything else waited behind it. Now a part can be asked for, or sent, in pieces of 16 KB or more, one after the other.
+
+- **The same measurement decides:** if the queue is still above 1 s with a single part under way, the pieces get smaller. If it is below 0.5 s and the last piece took less than 1 s, they get larger again, up to whole parts. Only then are more parts sent at once. Every network starts with 16 KB, so at home a few more requests are needed once.
+- **The smallest pieces take turns.** Otherwise each large transfer would have one in front of a small file. The beginning of a part never waits for its turn, because it may be all of a small file.
+- **A part still counts only as a whole.** The client checks it with the proof when all pieces are there. The server notes how much of a part has arrived (`Staged::begun`). If a piece gets lost, it ignores the following ones, and the client sends the part again.
+- **The first measurement may already be in the queue.** So no more than 1 s counts as the normal time of a connection.
+- **Smaller pieces don't help.** With 8 KB, waiting was about the same, and transfers took up to 11% longer.
+
+Longest time of four openings at 10 KB/s and 50 ms, in seconds, and of several runs (`LINE=80kbit`, `waiting_for_a_busy_line`):
+
+| Meanwhile | Opening 10 KB, before | now | A change arrives, before | now | A change leaves, before | now |
+|---|---|---|---|---|---|---|
+| Nothing | 1.2 | 1.3 | 0.2 | 0.2 | 0.1 | 0.1 |
+| A movie is read | 10 | 2.9 | 39 | 3.6 | 0.2 | 0.1 |
+| A large file is opened to change it | 10 | 2.9 | 38 | 3.6 | 0.1 | 0.1 |
+| A large upload | 17 | 1.6 | 11 | 0.9 | 4.9 | 1.8 |
+
+Transfers themselves, download and upload in KB/s:
+
+| Connection | Before | Now |
+|---|---|---|
+| 10 KB/s, 2 MB | 224 s, 224 s | 233 s, 235 s |
+| 50 KB/s | 47, 47 | 46, 44 |
+| 200 KB/s | 190, 183 | 189, 179 |
+| 1 MB/s with 5% lost packets, three and two runs | 619–758, 676–775 | 698–771, 608–808 |
+
+At 1 MB/s and 100 MB/s without lost packets, nothing has changed.
 
 **Lost packets hardly slow transfers down.** TCP takes every loss for a jam, and the connection gets slower. Several connections together go on. `LOSS=2` in front of `speed_of_a_large_file` measures it, here in KB/s at 1 MB/s and 50 ms:
 

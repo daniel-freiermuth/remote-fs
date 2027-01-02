@@ -76,8 +76,14 @@ impl Trees {
 
     /// Reads a part, which must exist, for someone who may know it already.
     pub(crate) fn read_part(&self, file: &Path, request: &ReadRequest) -> io::Result<Part> {
-        let (proof, bytes) = self.proven(file, request.content, request.part)?;
+        let (mut proof, mut bytes) = self.proven(file, request.content, request.part)?;
         let is_known = request.known.contains(&leaf(request.part, &bytes));
+        let from = (request.from as usize).min(bytes.len());
+        if from > 0 {
+            bytes.drain(..from);
+            proof.clear();
+        }
+        bytes.truncate(request.len as usize);
         Ok(Part { proof, bytes: (!is_known).then_some(bytes) })
     }
 
@@ -122,6 +128,16 @@ mod tests {
             let (proof, bytes) = trees.proven(&file, content, part).unwrap();
             assert!(is_part(content, part, &bytes, &proof), "part {part}");
         }
+        let read = |from, len, known| {
+            let node = holdall_core::protocol::ROOT;
+            trees.read_part(&file, &ReadRequest { node, content, part: 1, from, len, known }).unwrap()
+        };
+        let part = &bytes[PART as usize..][..PART as usize];
+        let (first, next) = (read(0, 100, Vec::new()), read(100, 50, vec![[1; 32]]));
+        assert!(is_part(content, 1, part, &first.proof) && next.proof.is_empty(), "one proof is enough");
+        assert_eq!([first, next].map(|p| p.bytes.unwrap()), [&part[..100], &part[100..150]]);
+        assert_eq!(read(u32::MAX, u32::MAX, Vec::new()).bytes.unwrap(), [0u8; 0]);
+        assert!(read(0, 100, vec![[1; 32], leaf(1, part)]).bytes.is_none());
         let damaged = [&bytes[1..], &[0]].concat();
         fs::write(&file, damaged).unwrap();
         assert!(trees.proven(&file, content, 0).is_err());

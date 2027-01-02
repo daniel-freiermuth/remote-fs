@@ -577,6 +577,31 @@ fn outcome(answer: Option<Response>) -> Outcome {
 }
 
 #[test]
+fn parts_arrive_in_pieces_over_slow_connections() {
+    let mut world = World::new();
+    let content = Content::of(b"0123456789");
+    world.part(content, 5, b"56");
+    assert!(world.server.is_receiving(1, content));
+    world.part(content, 0, b"12");
+    world.part(content, 3, b"34");
+    assert_eq!(world.missing(content), [0, 5], "something is missing in between");
+    world.part(content, 0, b"012");
+    // Repeated ones change nothing.
+    world.part(content, 0, b"0");
+    world.part(content, 2, b"2");
+    assert_eq!(world.missing(content), [0, 5]);
+    world.part(content, 3, b"345");
+    assert_eq!(world.missing(content), [0, 5], "only within one part");
+    world.part(content, 3, b"34");
+    world.part(content, 7, b"789");
+    assert_eq!(world.missing(content), [0u64; 0]);
+    let commit = create(1, "a", content);
+    let begun = world.begin(1, &commit);
+    begun.into_iter().for_each(|one| work(&mut world.server, one).unwrap());
+    assert!(matches!(outcome(world.answer(1, &commit).unwrap()), Outcome::Done(_)));
+}
+
+#[test]
 fn others_go_on_while_content_is_checked() {
     let mut world = World::new();
     let text = "0123456789";

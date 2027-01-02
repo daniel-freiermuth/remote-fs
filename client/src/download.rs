@@ -289,7 +289,7 @@ impl Shared {
         let is_awaited = || waits || download.progress().awaited.contains(&part);
         let get = |old: Vec<Vec<u8>>| {
             let known = old.iter().map(|bytes| leaf(part, bytes)).collect();
-            let answer = self.remote.read(&ReadRequest { node, content, part, known }, is_awaited)?;
+            let answer = self.remote.read(ReadRequest { node, content, part, from: 0, len: 0, known }, is_awaited)?;
             let mut found = answer.bytes.map_or(old, |bytes| vec![bytes]).into_iter();
             found
                 .find(|bytes| is_part(content, part, bytes, &answer.proof))
@@ -673,11 +673,11 @@ mod tests {
             download.progress().ahead
         };
         assert_eq!(ahead(), FEW_AHEAD);
-        // Everything arrives quickly.
+        // Everything arrives quickly. At first, only the pieces get larger.
         let places: Vec<_> = (0..5).map(|_| shared.remote.line.enter(|| true)).collect();
-        for _ in 0..3 {
+        for _ in 0..4 + 3 {
             shared.remote.line.measured(Instant::now(), Duration::from_millis(1));
-            shared.remote.line.succeeded();
+            shared.remote.line.succeeded(Duration::ZERO);
         }
         drop(places);
         assert_eq!((shared.remote.reads(), ahead()), (5, 5 * AHEAD));

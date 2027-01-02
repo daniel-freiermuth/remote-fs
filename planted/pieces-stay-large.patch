@@ -1,0 +1,15 @@
+Test: folder --lib line
+
+At 10 KB/s, everything waited 25 s for a whole part.
+
+--- a/client/src/line.rs
++++ b/client/src/line.rs
+@@ -96,7 +96,7 @@
+         self.measured = Some(queue);
+         if queue > LONGEST_QUEUE && sent >= self.shortened {
+             if self.size == 1 && queue > TOO_LONG {
+-                self.piece = (self.piece / 2).max(PIECE);
++                self.piece = self.piece.max(PIECE);
+             }
+             self.size = (self.size - self.size.div_ceil(4)).max(1);
+             self.shortened = Instant::now();

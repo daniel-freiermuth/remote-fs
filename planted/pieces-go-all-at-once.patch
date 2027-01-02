@@ -1,0 +1,15 @@
+Test: folder --lib line
+
+At 10 KB/s, a small file waited behind the pieces of several large ones.
+
+--- a/client/src/line.rs
++++ b/client/src/line.rs
+@@ -186,7 +186,7 @@
+     /// Over slow connections, large transfers send their pieces one after the other,
+     /// so that only one of them is ever in front of something small.
+     pub(crate) fn take_turns(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+-        (self.piece() == PIECE).then(|| self.turns.blocking_lock())
++        (self.piece() < PIECE).then(|| self.turns.blocking_lock())
+     }
+ 
+     /// A tiny request was answered after `took`. That doesn't tell yet whether

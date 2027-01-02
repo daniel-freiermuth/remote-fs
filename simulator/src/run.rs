@@ -801,7 +801,21 @@ impl World {
             };
             assert!(!contents.iter().any(|c| disk.is_at_risk(*c)), "sent content that is not synced: {request:?}");
         }
-        self.network.extend(requests.into_iter().map(|r| Message::ToServer(i, r)));
+        for mut request in requests {
+            // Over slow connections, parts are sent in pieces.
+            if let Request::Part { content, offset, bytes } = &mut request
+                && bytes.len() > 1
+                && self.rng.percent(30)
+            {
+                let rest = bytes.split_off(1 + self.rng.below(bytes.len() - 1));
+                let first = std::mem::replace(bytes, rest);
+                let len = first.len() as u64;
+                let piece = Request::Part { content: *content, offset: *offset, bytes: first };
+                *offset += len;
+                self.network.push(Message::ToServer(i, piece));
+            }
+            self.network.push(Message::ToServer(i, request));
+        }
     }
 
     fn deliver(&mut self) {

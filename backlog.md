@@ -30,11 +30,6 @@ Nothing in progress.
 
 ## Next
 
-### 84. Smaller pieces over very slow connections
-
-- **Why:** everything waits for the part under way, 256 KB. At 10 KB/s that is 25 s, and opening a file beside a movie takes 27 s, even longer than before number 14 (18 s).
-- **Done when:** at 10 KB/s, opening a small file beside a transfer takes at most a few seconds (`LINE=80kbit`, `waiting_for_a_busy_line`), and nothing gets slower elsewhere.
-
 ### 35. Mutation testing for all older code
 
 - **Why:** pull requests only look at changed lines. In `core/src/server.rs` it once found 42 changes that no test noticed. On 2026-12-28, 35 of about 100 were not noticed in `storage` and `server`, though without the tests of the client. The recent part of the client is done (177 of its 828).
@@ -45,12 +40,16 @@ Nothing in progress.
 - **Why:** a disk can damage files silently. The server only notices when somebody reads them, perhaps after the last good backup is gone.
 - **Done when:** the server reads all its content again and again, slowly enough that nobody waits for it, and the admin can see what is damaged. Restoring it belongs to 42.
 
+### 83. Priorities between devices
+
+- **Why:** each client only orders its own transfers. If one downloads something large, others still wait behind it on the server's 1 MB/s.
+- **Done when:** it is measured how long one device waits while another downloads or uploads something large. If it is clearly longer than beside a transfer of its own, the server answers small requests first.
+
 ## Later
 
 ### Milestone 2: pending changes
 
 - **19. Instant moving and copying inside the folder.** Moving already is, except between shared folders later. Copies could reuse the content instead of reading and storing it again.
-- **83. Priorities between devices.** Each client only orders its own transfers. If one downloads something large, others still wait behind it on the server's 1 MB/s. The server would have to answer small requests first.
 - **76. Deleted files are still uploaded** if their upload has begun while they were open. Nothing is wrong afterwards, but for a large file it wastes time and space.
 - **78. Fast `fsync` without instant copies.** On ext4, the first write after an `fsync` still copies the whole file (see `design.md`, section 3.3). With 1 GB, that takes about as long as writing it.
 - **21. Config file and proper command line**, e.g. with `clap`.

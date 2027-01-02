@@ -401,7 +401,7 @@ mod tests {
         let (answer, answers) = std::sync::mpsc::channel();
         let asking = app.clone();
         std::thread::spawn(move || {
-            let request = ReadRequest { node, content, part: 0, known: Vec::new() };
+            let request = ReadRequest { node, content, part: 0, from: 0, len: u32::MAX, known: Vec::new() };
             answer.send(asking.read(&postcard::to_stdvec(&request).unwrap())).unwrap();
             answer.send(asking.versions(&postcard::to_stdvec(&VersionsRequest { node }).unwrap())).unwrap();
         });

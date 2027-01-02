@@ -140,6 +140,9 @@ enum Stage {
 struct Staged {
     /// Offsets.
     parts: BTreeSet<u64>,
+    /// How much of other parts has arrived. Over slow connections they come in
+    /// pieces, one after the other.
+    begun: BTreeMap<u64, u64>,
     /// Up to this part, the client has sent the hashes.
     compared: u64,
     /// Some parts come from an older version.
@@ -529,20 +532,31 @@ impl<D: ServerDisk> Server<D> {
     }
 
     fn receive(&mut self, device: u32, content: Content, offset: u64, bytes: &[u8]) -> Result<()> {
-        let part = self.limits.part_size;
-        let expected = content.size.saturating_sub(offset).min(part);
+        let from = offset % self.limits.part_size;
+        let part = offset - from;
+        let whole = content.size.saturating_sub(part).min(self.limits.part_size);
+        let end = from + bytes.len() as u64;
+        let staged = self.staged.get(&(device, content));
+        let arrived = staged.and_then(|s| s.begun.get(&part)).copied().unwrap_or(0);
         let in_range = offset == 0 || offset < content.size;
         if !in_range
             || content.size > MAX_CONTENT
-            || !offset.is_multiple_of(part)
-            || bytes.len() as u64 != expected
+            || end > whole
+            // Something in between got lost. The client sends the part again.
+            || from > arrived
             || !self.is_open(device, content)
             || self.is_stored(content)
         {
             return Ok(());
         }
         self.disk.put_part(device, content, offset, bytes)?;
-        self.staged.entry((device, content)).or_default().parts.insert(offset);
+        let staged = self.staged.entry((device, content)).or_default();
+        if end == whole {
+            staged.begun.remove(&part);
+            staged.parts.insert(part);
+        } else {
+            staged.begun.insert(part, end.max(arrived));
+        }
         Ok(())
     }
 
@@ -586,7 +600,7 @@ impl<D: ServerDisk> Server<D> {
 
     /// Whether parts of an unfinished upload are kept.
     pub fn is_receiving(&self, device: u32, content: Content) -> bool {
-        self.staged.get(&(device, content)).is_some_and(|s| !s.parts.is_empty())
+        self.staged.get(&(device, content)).is_some_and(|s| !s.parts.is_empty() || !s.begun.is_empty())
     }
 
     fn commit(&mut self, may_write: bool, origin: Origin, changes: Vec<Change>) -> Result<Vec<(ChangeId, Outcome)>> {

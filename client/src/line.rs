@@ -5,6 +5,7 @@
 //! short queue, which costs no speed. What a program waits for goes at once.
 //! Both directions have their own queue.
 
+use holdall_core::parts::PART;
 use std::collections::BTreeSet;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -13,8 +14,17 @@ use std::time::{Duration, Instant};
 /// every lost packet for a jam, and the connection slows down; the others go on.
 /// Enough for 100 MB/s with 50 ms there and back.
 pub(crate) const MOST: usize = 24;
+/// How much of a part is sent at once, at first and at least. At 10 KB/s, everything
+/// else would wait 25 s for a whole one. With less than this, asking for each piece
+/// would cost a tenth of the speed.
+const PIECE: usize = 16 * 1024;
+/// If the queue is that long although only one part is under way, the pieces
+/// are too large.
+const TOO_LONG: Duration = Duration::from_secs(1);
+/// Without any queue, every connection answers sooner, also over satellites. If
+/// even the first measurement takes longer, it was already in the queue.
+const LONGEST_TRIP: Duration = Duration::from_secs(1);
 const FIRST_READS: usize = 2;
-/// At 10 KB/s, even a single part takes 25 s.
 const FIRST_UPLOADS: usize = 1;
 /// How long the queue may be.
 const LONGEST_QUEUE: Duration = Duration::from_millis(300);
@@ -26,6 +36,8 @@ pub(crate) struct Line {
     queue: Mutex<Queue>,
     /// Someone may go, or a program has begun to wait for something.
     changed: Condvar,
+    /// Whoever comes first goes first, unlike with the one of `std`.
+    turns: tokio::sync::Mutex<()>,
 }
 
 struct Queue {
@@ -33,6 +45,8 @@ struct Queue {
     first: usize,
     /// As many as the queue should have.
     size: usize,
+    /// How much of a part goes at once.
+    piece: usize,
     running: usize,
     /// Those of them that nobody waited for.
     ahead: usize,
@@ -41,8 +55,8 @@ struct Queue {
     next: u64,
     /// The shortest time until an answer began, so without any queue.
     fastest: Duration,
-    /// By the last measurement, it may have more.
-    has_space: bool,
+    /// How long the queue was by the last measurement, if there is one.
+    measured: Option<Duration>,
     /// Older requests met the longer queue from before.
     shortened: Instant,
     /// How long to wait after the last failure.
@@ -54,12 +68,13 @@ impl Queue {
         Self {
             first,
             size: first,
+            piece: PIECE,
             running: 0,
             ahead: 0,
             waiting: BTreeSet::new(),
             next: 0,
-            fastest: Duration::MAX,
-            has_space: false,
+            fastest: LONGEST_TRIP,
+            measured: None,
             shortened: Instant::now(),
             rest: Duration::ZERO,
         }
@@ -78,16 +93,25 @@ impl Queue {
     fn measured(&mut self, sent: Instant, took: Duration) {
         self.fastest = self.fastest.min(took);
         let queue = took.saturating_sub(self.fastest);
-        self.has_space = queue < LONGEST_QUEUE / 2;
+        self.measured = Some(queue);
         if queue > LONGEST_QUEUE && sent >= self.shortened {
+            if self.size == 1 && queue > TOO_LONG {
+                self.piece = (self.piece / 2).max(PIECE);
+            }
             self.size = (self.size - self.size.div_ceil(4)).max(1);
             self.shortened = Instant::now();
         }
     }
 
     /// Something has arrived, so the queue had its full length meanwhile.
-    fn grow(&mut self) {
-        if self.has_space && self.running >= self.size {
+    fn grow(&mut self, took: Duration) {
+        let shorter_than = |limit| self.measured.is_some_and(|queue| queue < limit);
+        if self.piece < PART as usize {
+            // The measurement may be from before the queue got long.
+            if shorter_than(TOO_LONG / 2) && took.saturating_sub(self.fastest) < TOO_LONG {
+                self.piece *= 2;
+            }
+        } else if shorter_than(LONGEST_QUEUE / 2) && self.running >= self.size {
             self.size = (self.size + 1).min(MOST);
         }
     }
@@ -101,7 +125,7 @@ pub(crate) struct Place<'a> {
 
 impl Line {
     fn new(first: usize) -> Self {
-        Self { queue: Mutex::new(Queue::new(first)), changed: Condvar::new() }
+        Self { queue: Mutex::new(Queue::new(first)), changed: Condvar::new(), turns: tokio::sync::Mutex::new(()) }
     }
 
     pub(crate) fn for_reads() -> Self {
@@ -154,17 +178,28 @@ impl Line {
         self.queue().size
     }
 
+    /// How much of a part to send at once.
+    pub(crate) fn piece(&self) -> usize {
+        self.queue().piece
+    }
+
+    /// Over slow connections, large transfers send their pieces one after the other,
+    /// so that only one of them is ever in front of something small.
+    pub(crate) fn take_turns(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        (self.piece() == PIECE).then(|| self.turns.blocking_lock())
+    }
+
     /// A tiny request was answered after `took`. That doesn't tell yet whether
     /// the queue has its full length.
     pub(crate) fn measured(&self, sent: Instant, took: Duration) {
         self.queue().measured(sent, took);
     }
 
-    /// Something has arrived completely.
-    pub(crate) fn succeeded(&self) {
+    /// Something has arrived after `took`.
+    pub(crate) fn succeeded(&self, took: Duration) {
         let mut queue = self.queue();
         queue.rest = Duration::ZERO;
-        queue.grow();
+        queue.grow(took);
         drop(queue);
         self.changed.notify_all();
     }
@@ -178,8 +213,9 @@ impl Line {
     pub(crate) fn measure_again(&self) {
         let mut queue = self.queue();
         queue.size = queue.first;
-        queue.fastest = Duration::MAX;
-        queue.has_space = false;
+        queue.piece = PIECE;
+        queue.fastest = LONGEST_TRIP;
+        queue.measured = None;
         queue.shortened = Instant::now();
         queue.rest = Duration::ZERO;
     }
@@ -263,10 +299,11 @@ mod tests {
     fn the_queue_follows_the_connection() {
         let ms = Duration::from_millis;
         let mut queue = Queue::new(FIRST_READS);
+        queue.piece = PART as usize;
         let mut answered = |running, took| {
             queue.running = running;
             queue.measured(Instant::now(), ms(took));
-            queue.grow();
+            queue.grow(Duration::ZERO);
             queue.size
         };
         // Nothing is known about the first one, however long it took.
@@ -290,26 +327,67 @@ mod tests {
         assert_eq!(queue.size, 8);
     }
 
+    /// Everything else waits behind the piece that is on its way.
+    #[test]
+    fn slow_connections_get_small_pieces() {
+        let line = Line::for_uploads();
+        let _place = line.enter(|| false);
+        let after = |queue| {
+            line.measured(Instant::now(), Duration::from_millis(queue));
+            line.succeeded(Duration::from_millis(1000));
+            (line.piece() / 1024, line.size())
+        };
+        assert_eq!([1, 1, 1, 1, 1].map(after), [(32, 1), (64, 1), (128, 1), (256, 1), (256, 2)]);
+        // First fewer parts, then smaller pieces.
+        assert_eq!([1001, 1001, 1002, 1002].map(after), [(256, 1), (256, 1), (128, 1), (64, 1)]);
+        assert_eq!([900, 501].map(after), [(64, 1), (64, 1)], "neither too long nor short");
+        assert_eq!([500, 1002, 1002, 1002].map(after), [(128, 1), (64, 1), (32, 1), (16, 1)]);
+        // The first measurement was faster than the queue could get long.
+        line.measured(Instant::now(), Duration::from_millis(1));
+        line.succeeded(Duration::from_millis(1001));
+        assert_eq!(line.piece(), PIECE);
+        line.succeeded(Duration::from_millis(1000));
+        assert_eq!(line.piece(), 2 * PIECE);
+    }
+
+    #[test]
+    fn large_transfers_take_turns_on_slow_connections() {
+        let line = Line::for_reads();
+        let first = line.take_turns();
+        assert!(first.is_some());
+        thread::scope(|scope| {
+            let (entered, others) = channel();
+            let line = &line;
+            scope.spawn(move || entered.send(line.take_turns().is_some()).unwrap());
+            assert!(others.recv_timeout(SOON).is_err());
+            drop(first);
+            assert!(others.recv_timeout(Duration::from_secs(10)).unwrap());
+        });
+        line.queue().piece *= 2;
+        assert!(line.take_turns().is_none());
+    }
+
     /// The first measurements come before the queue is long. At 10 KB/s, several
     /// parts would be on their way by then, and hold up everything for minutes.
     #[test]
     fn more_is_sent_only_after_something_has_arrived() {
         let line = Line::for_uploads();
+        line.queue().piece = PART as usize;
         let short = Duration::from_millis(50);
         assert_eq!(line.size(), 1);
         let place = line.enter(|| false);
-        line.succeeded();
+        line.succeeded(Duration::ZERO);
         assert_eq!(line.size(), 1, "nothing was measured yet");
         line.measured(Instant::now(), short);
         line.measured(Instant::now(), short);
         assert_eq!(line.size(), 1);
-        line.succeeded();
+        line.succeeded(Duration::ZERO);
         assert_eq!(line.size(), 2);
-        line.succeeded();
+        line.succeeded(Duration::ZERO);
         assert_eq!(line.size(), 2, "only one was on its way");
         let _second = line.enter(|| false);
         line.measured(Instant::now(), short * 20);
-        line.succeeded();
+        line.succeeded(Duration::ZERO);
         assert_eq!(line.size(), 1);
         drop(place);
     }
@@ -329,7 +407,7 @@ mod tests {
         assert_eq!([(); 3].map(|()| ms(line.failed(sent))), [100; 3]);
         let rests = [(); 7].map(|()| ms(line.failed(Instant::now())));
         assert_eq!(rests, [200, 400, 800, 1600, 3200, 5000, 5000]);
-        line.succeeded();
+        line.succeeded(Duration::ZERO);
         assert_eq!(ms(line.failed(Instant::now())), 100);
     }
 
@@ -337,15 +415,19 @@ mod tests {
     fn a_new_network_is_measured_again() {
         let line = Line::for_reads();
         line.queue().running = 3;
+        line.queue().piece = PART as usize;
         line.measured(Instant::now(), Duration::from_millis(1));
-        line.succeeded();
+        line.succeeded(Duration::ZERO);
         assert!(line.queue().size > FIRST_READS);
         line.failed(Instant::now());
         line.measure_again();
         assert_eq!(line.failed(Instant::now()), FIRST_REST);
         line.measure_again();
-        assert_eq!(line.queue().size, FIRST_READS);
-        line.measured(Instant::now(), Duration::from_secs(2));
+        assert_eq!((line.size(), line.piece()), (FIRST_READS, PIECE));
+        line.measured(Instant::now(), Duration::from_millis(900));
         assert!(line.queue().size >= FIRST_READS, "a satellite isn't a queue");
+        line.measure_again();
+        line.measured(Instant::now(), Duration::from_millis(1400));
+        assert!(line.queue().size < FIRST_READS, "even the first one was in the queue");
     }
 }
